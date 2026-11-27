@@ -18,14 +18,25 @@ type WaPayload = {
 /** Meta calls this once when the webhook URL is saved, to prove we own it. */
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
-  const verifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
-  if (
-    verifyToken &&
-    params.get("hub.mode") === "subscribe" &&
-    params.get("hub.verify_token") === verifyToken
-  ) {
+  // Trimmed on both sides: a stray space pasted into Vercel or Meta shouldn't fail verification.
+  const expected = process.env.WHATSAPP_VERIFY_TOKEN?.trim();
+  const given = params.get("hub.verify_token")?.trim();
+  const mode = params.get("hub.mode");
+
+  if (expected && mode === "subscribe" && given === expected) {
+    console.log("[whatsapp-webhook] verified by Meta");
     return new Response(params.get("hub.challenge") ?? "", { status: 200 });
   }
+
+  // Say why without printing either token.
+  console.error(
+    "[whatsapp-webhook] verify failed:",
+    !expected
+      ? "WHATSAPP_VERIFY_TOKEN is not set in this deployment (add it, then Redeploy)"
+      : mode !== "subscribe"
+        ? `unexpected hub.mode ${mode}`
+        : `token mismatch (Meta sent ${given?.length ?? 0} chars, Vercel has ${expected.length})`
+  );
   return new Response("forbidden", { status: 403 });
 }
 
