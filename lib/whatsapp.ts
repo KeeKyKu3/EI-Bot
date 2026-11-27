@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-const GRAPH_VERSION = process.env.WHATSAPP_GRAPH_VERSION || "v23.0";
+const GRAPH_VERSION = process.env.WHATSAPP_GRAPH_VERSION || "v25.0";
 
 /** True once the Meta side is set up and its values are in Vercel env. */
 export function whatsappConfigured(): boolean {
