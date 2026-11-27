@@ -1,7 +1,7 @@
 import { askGemini, DEFAULT_REPLY } from "@/lib/gemini";
 import { getFaqData } from "@/lib/sheet";
 
-export type Channel = "line" | "whatsapp";
+export type Channel = "line" | "whatsapp" | "messenger";
 
 /**
  * The one place every chat channel asks for an answer. LINE and WhatsApp (and any channel added
