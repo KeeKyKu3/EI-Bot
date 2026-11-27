@@ -47,7 +47,12 @@ export async function POST(request: Request) {
   }
 
   const body = await request.text();
-  if (!validWhatsappSignature(body, request.headers.get("x-hub-signature-256"))) {
+  const sig = request.headers.get("x-hub-signature-256");
+  console.log("[whatsapp-webhook] POST received,", body.length, "bytes, signature", sig ? "present" : "missing");
+  if (!validWhatsappSignature(body, sig)) {
+    console.error(
+      "[whatsapp-webhook] signature mismatch — WHATSAPP_APP_SECRET doesn't match this Meta app's App secret"
+    );
     return NextResponse.json({ error: "invalid signature" }, { status: 401 });
   }
 

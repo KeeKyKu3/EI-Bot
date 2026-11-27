@@ -14,7 +14,7 @@ export function whatsappConfigured(): boolean {
 
 /** Checks Meta's X-Hub-Signature-256 header (HMAC-SHA256 of the raw body with the app secret). */
 export function validWhatsappSignature(body: string, header: string | null): boolean {
-  const secret = process.env.WHATSAPP_APP_SECRET;
+  const secret = process.env.WHATSAPP_APP_SECRET?.trim();
   if (!secret || !header?.startsWith("sha256=")) return false;
   const expected = Buffer.from(createHmac("sha256", secret).update(body).digest("hex"));
   const given = Buffer.from(header.slice("sha256=".length));
