@@ -1,0 +1,75 @@
+import { after, NextResponse } from "next/server";
+import { answer } from "@/lib/brain";
+import {
+  markRead,
+  sendWhatsappText,
+  validWhatsappSignature,
+  whatsappConfigured,
+} from "@/lib/whatsapp";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+type WaMessage = { id: string; from: string; type: string; text?: { body: string } };
+type WaPayload = {
+  entry?: { changes?: { value?: { messages?: WaMessage[] } }[] }[];
+};
+
+/** Meta calls this once when the webhook URL is saved, to prove we own it. */
+export async function GET(request: Request) {
+  const params = new URL(request.url).searchParams;
+  const verifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
+  if (
+    verifyToken &&
+    params.get("hub.mode") === "subscribe" &&
+    params.get("hub.verify_token") === verifyToken
+  ) {
+    return new Response(params.get("hub.challenge") ?? "", { status: 200 });
+  }
+  return new Response("forbidden", { status: 403 });
+}
+
+export async function POST(request: Request) {
+  if (!whatsappConfigured()) {
+    console.error("[whatsapp-webhook] WhatsApp env vars are not set yet");
+    return NextResponse.json({ error: "not configured" }, { status: 503 });
+  }
+
+  const body = await request.text();
+  if (!validWhatsappSignature(body, request.headers.get("x-hub-signature-256"))) {
+    return NextResponse.json({ error: "invalid signature" }, { status: 401 });
+  }
+
+  let messages: WaMessage[] = [];
+  try {
+    const payload = JSON.parse(body) as WaPayload;
+    messages = (payload.entry ?? []).flatMap((e) =>
+      (e.changes ?? []).flatMap((c) => c.value?.messages ?? [])
+    );
+  } catch (err) {
+    console.error("[whatsapp-webhook] bad body", err);
+  }
+
+  // Same pattern as LINE: acknowledge Meta immediately, answer in the background.
+  // Status updates (sent/delivered/read) arrive here too and carry no messages, so they're skipped.
+  after(async () => {
+    for (const m of messages) {
+      try {
+        await markRead(m.id);
+        if (m.type !== "text" || !m.text?.body) {
+          await sendWhatsappText(
+            m.from,
+            "ขออภัย ตอนนี้ตอบได้เฉพาะข้อความตัวอักษรนะครับ / Sorry, I can only read text messages for now."
+          );
+          continue;
+        }
+        const text = await answer(m.text.body, "whatsapp");
+        await sendWhatsappText(m.from, text);
+      } catch (err) {
+        console.error("[whatsapp-webhook] message failed", err);
+      }
+    }
+  });
+
+  return NextResponse.json({ ok: true });
+}

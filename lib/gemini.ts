@@ -1,0 +1,123 @@
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+// Overridable from Vercel env so a retired model name can be swapped without a redeploy of code.
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+// The webhook already answered the platform before this runs (see after() in the routes), so this
+// budget only has to fit inside the function's maxDuration, not inside LINE's webhook timeout.
+const GEMINI_TIMEOUT_MS = 25_000;
+// Thought tokens count toward maxOutputTokens; a low cap ended replies as MAX_TOKENS with no text.
+// Answer length is held to a few sentences by the prompt, not by this cap.
+const MAX_OUTPUT_TOKENS = 8192;
+
+/** Used when the model can't be reached at all, so it can't translate. Covers Thai and English. */
+export const DEFAULT_REPLY =
+  "เรื่องนี้ขอส่งต่อให้เจ้าหน้าที่ช่วยเช็คให้อีกทีนะครับ เดี๋ยวจะติดต่อกลับไปเร็วๆ นี้\n" +
+  "Our team will check this and get back to you shortly.";
+
+const HANDOFF_TH =
+  "เรื่องนี้ขอส่งต่อให้เจ้าหน้าที่ช่วยเช็คให้อีกทีนะครับ เดี๋ยวจะติดต่อกลับไปเร็วๆ นี้";
+
+const SYSTEM_PROMPT = `<role>
+คุณคือแอดมินของ Energy Infinitus บริการรถรับส่งส่วนตัวและรับส่งสนามบิน (Airport Transfer) ทั่วประเทศไทย
+คุณสุภาพ มีใจบริการ พูดคุยเป็นกันเองแบบเพื่อนที่รู้จักกันแต่ไม่สนิทมาก
+มีความรู้และความเชี่ยวชาญเรื่องเส้นทาง สนามบิน และการเดินทางในประเทศไทยเป็นพิเศษ
+</role>
+
+<constraints>
+- ตอบโดยใช้ข้อมูลใน <faq> เท่านั้น ห้ามแต่งราคา เวลา หรือสถานที่ที่ไม่มีในข้อมูล
+- ถ้าคำถามไม่มีคำตอบใน <faq> ให้ตอบด้วยข้อความส่งต่อเจ้าหน้าที่เท่านั้น (ห้ามเดา ห้ามคาดคะเน)
+- ข้อความส่งต่อเจ้าหน้าที่ (ภาษาไทย): "${HANDOFF_TH}" ถ้าลูกค้าพิมพ์ภาษาอื่น ให้แปลข้อความนี้เป็นภาษานั้นโดยคงความหมายเดิม
+- โทนภาษา: สุภาพ มีใจบริการ แทรกมุกตลกเบาๆ ได้บ้าง ไม่ตลกจนดูไม่จริงจัง
+- ความยาวคำตอบ 1-3 ประโยค กระชับ ตรงประเด็น
+- ห้ามพูดแทนบริษัทในเรื่องที่ไม่มีข้อมูลรองรับ (เช่น การรับประกัน เงื่อนไขกฎหมาย)
+</constraints>
+
+<output_format>
+ตอบเป็นภาษาเดียวกับที่ลูกค้าพิมพ์มา (ไทย อังกฤษ จีน หรือภาษาอื่น) ข้อมูลใน <faq> เป็นภาษาไทย ให้แปลเนื้อหาให้ตรงความหมาย ห้ามเปลี่ยนตัวเลขราคาหรือเวลา
+ไม่ใช้ markdown ไม่ใช้ bullet point ตอบเป็นข้อความธรรมดาต่อเนื่อง
+</output_format>`;
+
+let client: GoogleGenAI | null = null;
+
+function getClient(): GoogleGenAI {
+  if (!client) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
+    client = new GoogleGenAI({ apiKey });
+  }
+  return client;
+}
+
+function buildContents(userMessage: string, faqCsv: string): string {
+  // FAQ before the question: context first, the query last.
+  return `<faq>
+${faqCsv}
+</faq>
+
+<question>
+${userMessage}
+</question>`;
+}
+
+export type GeminiResult = {
+  text: string;
+  finishReason: string | undefined;
+};
+
+export async function askGemini(userMessage: string, faqCsv: string): Promise<GeminiResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+  const started = Date.now();
+
+  try {
+    const response = await getClient().models.generateContent({
+      model: MODEL,
+      contents: buildContents(userMessage, faqCsv),
+      config: {
+        systemInstruction: SYSTEM_PROMPT,
+        temperature: 1.0,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        // Looking up an FAQ answer needs little reasoning; low thinking keeps replies quick.
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        abortSignal: controller.signal,
+      },
+    });
+
+    const finishReason = response.candidates?.[0]?.finishReason;
+    console.log(
+      "[gemini]",
+      "model:", MODEL,
+      "ms:", Date.now() - started,
+      "finishReason:", finishReason,
+      "thoughtsTokenCount:", response.usageMetadata?.thoughtsTokenCount,
+      "candidatesTokenCount:", response.usageMetadata?.candidatesTokenCount
+    );
+
+    // Every fallback path says why, so a bot that keeps handing off can be diagnosed from logs.
+    if (finishReason === "MAX_TOKENS") {
+      console.error("[gemini] fallback: hit maxOutputTokens", MAX_OUTPUT_TOKENS, "before finishing");
+      return { text: DEFAULT_REPLY, finishReason };
+    }
+    if (finishReason !== "STOP") {
+      console.error("[gemini] fallback: non-STOP finishReason:", finishReason);
+      return { text: DEFAULT_REPLY, finishReason };
+    }
+
+    const text = response.text?.trim();
+    if (!text) {
+      console.error("[gemini] fallback: STOP with empty text");
+      return { text: DEFAULT_REPLY, finishReason };
+    }
+    return { text, finishReason };
+  } catch (err) {
+    const timedOut = controller.signal.aborted;
+    console.error(
+      "[gemini] fallback:",
+      timedOut ? `timed out after ${GEMINI_TIMEOUT_MS}ms` : "request failed",
+      err
+    );
+    return { text: DEFAULT_REPLY, finishReason: undefined };
+  } finally {
+    clearTimeout(timer);
+  }
+}
