@@ -1,9 +1,9 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 // Overridable from Vercel env so a retired model name can be swapped without a code change.
-const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash";
-// Tried when the main model is overloaded (503) or slow. Lite is faster and rarely saturated.
-const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+// Lite answers FAQ lookups in under a second; flash is the backup when lite errors.
+const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash";
 // Per attempt. Two attempts must fit inside the route's maxDuration (60s) with room to reply.
 const GEMINI_TIMEOUT_MS = 15_000;
 // Thought tokens count toward maxOutputTokens; a low cap ended replies as MAX_TOKENS with no text.
