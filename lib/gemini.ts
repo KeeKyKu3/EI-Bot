@@ -1,10 +1,11 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
-// Overridable from Vercel env so a retired model name can be swapped without a redeploy of code.
+// Overridable from Vercel env so a retired model name can be swapped without a code change.
 const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash";
-// The webhook already answered the platform before this runs (see after() in the routes), so this
-// budget only has to fit inside the function's maxDuration, not inside LINE's webhook timeout.
-const GEMINI_TIMEOUT_MS = 25_000;
+// Tried when the main model is overloaded (503) or slow. Lite is faster and rarely saturated.
+const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
+// Per attempt. Two attempts must fit inside the route's maxDuration (60s) with room to reply.
+const GEMINI_TIMEOUT_MS = 15_000;
 // Thought tokens count toward maxOutputTokens; a low cap ended replies as MAX_TOKENS with no text.
 // Answer length is held to a few sentences by the prompt, not by this cap.
 const MAX_OUTPUT_TOKENS = 8192;
@@ -64,14 +65,29 @@ export type GeminiResult = {
   finishReason: string | undefined;
 };
 
+/**
+ * Main model first; on overload, error or timeout, one retry on the fallback model. Customers
+ * get the hand-off message only when both fail.
+ */
 export async function askGemini(userMessage: string, faqCsv: string): Promise<GeminiResult> {
+  const first = await askModel(MODEL, userMessage, faqCsv);
+  if (first.ok || MODEL === FALLBACK_MODEL) return first.result;
+  console.warn("[gemini] retrying on fallback model", FALLBACK_MODEL);
+  return (await askModel(FALLBACK_MODEL, userMessage, faqCsv)).result;
+}
+
+async function askModel(
+  model: string,
+  userMessage: string,
+  faqCsv: string
+): Promise<{ ok: boolean; result: GeminiResult }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
   const started = Date.now();
 
   try {
     const response = await getClient().models.generateContent({
-      model: MODEL,
+      model,
       contents: buildContents(userMessage, faqCsv),
       config: {
         systemInstruction: SYSTEM_PROMPT,
@@ -86,7 +102,7 @@ export async function askGemini(userMessage: string, faqCsv: string): Promise<Ge
     const finishReason = response.candidates?.[0]?.finishReason;
     console.log(
       "[gemini]",
-      "model:", MODEL,
+      "model:", model,
       "ms:", Date.now() - started,
       "finishReason:", finishReason,
       "thoughtsTokenCount:", response.usageMetadata?.thoughtsTokenCount,
@@ -96,27 +112,28 @@ export async function askGemini(userMessage: string, faqCsv: string): Promise<Ge
     // Every fallback path says why, so a bot that keeps handing off can be diagnosed from logs.
     if (finishReason === "MAX_TOKENS") {
       console.error("[gemini] fallback: hit maxOutputTokens", MAX_OUTPUT_TOKENS, "before finishing");
-      return { text: DEFAULT_REPLY, finishReason };
+      return { ok: false, result: { text: DEFAULT_REPLY, finishReason } };
     }
     if (finishReason !== "STOP") {
       console.error("[gemini] fallback: non-STOP finishReason:", finishReason);
-      return { text: DEFAULT_REPLY, finishReason };
+      return { ok: false, result: { text: DEFAULT_REPLY, finishReason } };
     }
 
     const text = response.text?.trim();
     if (!text) {
       console.error("[gemini] fallback: STOP with empty text");
-      return { text: DEFAULT_REPLY, finishReason };
+      return { ok: false, result: { text: DEFAULT_REPLY, finishReason } };
     }
-    return { text, finishReason };
+    return { ok: true, result: { text, finishReason } };
   } catch (err) {
     const timedOut = controller.signal.aborted;
     console.error(
       "[gemini] fallback:",
+      model,
       timedOut ? `timed out after ${GEMINI_TIMEOUT_MS}ms` : "request failed",
-      err
+      timedOut ? "" : err
     );
-    return { text: DEFAULT_REPLY, finishReason: undefined };
+    return { ok: false, result: { text: DEFAULT_REPLY, finishReason: undefined } };
   } finally {
     clearTimeout(timer);
   }

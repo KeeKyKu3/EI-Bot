@@ -56,12 +56,14 @@ function parseCsv(csv: string): string[][] {
 function toFaqRows(rows: string[][]): FaqRow[] {
   if (rows.length === 0) return [];
   const [header, ...body] = rows;
-  const col = (name: string) => header.findIndex((h) => h.trim().toLowerCase() === name);
+  // English schema from the brief, or the Thai headers the FAQ sheet actually uses.
+  const col = (...names: string[]) =>
+    header.findIndex((h) => names.some((n) => h.trim().toLowerCase().startsWith(n)));
 
-  const qIdx = col("question");
-  const aIdx = col("answer");
-  const cIdx = col("category");
-  const kIdx = col("keywords");
+  const qIdx = col("question", "คำถาม");
+  const aIdx = col("answer", "คำตอบ");
+  const cIdx = col("category", "หมวด");
+  const kIdx = col("keywords", "คำสำคัญ");
 
   if (qIdx === -1 || aIdx === -1) return [];
 
