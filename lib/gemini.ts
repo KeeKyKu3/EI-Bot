@@ -18,7 +18,7 @@ export const DEFAULT_REPLY =
 const HANDOFF_TH =
   "เรื่องนี้ขอส่งต่อให้เจ้าหน้าที่ช่วยเช็คให้อีกทีนะครับ เดี๋ยวจะติดต่อกลับไปเร็วๆ นี้";
 
-const SYSTEM_PROMPT = `<role>
+export const SYSTEM_PROMPT = `<role>
 คุณคือแอดมินของ Energy Infinitus บริการรถรับส่งส่วนตัวและรับส่งสนามบิน (Airport Transfer) ทั่วประเทศไทย
 คุณสุภาพ มีใจบริการ พูดคุยเป็นกันเองแบบเพื่อนที่รู้จักกันแต่ไม่สนิทมาก
 มีความรู้และความเชี่ยวชาญเรื่องเส้นทาง สนามบิน และการเดินทางในประเทศไทยเป็นพิเศษ
@@ -49,7 +49,7 @@ function getClient(): GoogleGenAI {
   return client;
 }
 
-function buildContents(userMessage: string, faqCsv: string): string {
+export function buildContents(userMessage: string, faqCsv: string): string {
   // FAQ before the question: context first, the query last.
   return `<faq>
 ${faqCsv}
